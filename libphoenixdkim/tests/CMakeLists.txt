@@ -51,6 +51,7 @@ endforeach()
 # ── DKIM2 (only when built) ───────────────────────────────────────────────────
 if(WITH_DKIM2)
     list(APPEND LIBPHOENIXDKIM_TEST_PROGRAMS t-dkim2-unit)
+    list(APPEND LIBPHOENIXDKIM_TEST_PROGRAMS t-dkim2-dsn)
 endif()
 
 # ── Build and register each test ──────────────────────────────────────────────

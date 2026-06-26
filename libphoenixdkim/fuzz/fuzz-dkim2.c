@@ -29,6 +29,7 @@
 #define FUZZ_DKIM2_KEY	4
 #define FUZZ_DKIM2_JSON	5
 #define FUZZ_DKIM2_RECIPE 6
+#define FUZZ_DKIM2_DSN	7
 
 #ifndef FUZZ_DKIM2_TARGET
 # define FUZZ_DKIM2_TARGET FUZZ_DKIM2_TAGS
@@ -44,6 +45,19 @@
 # include "../dkim2-json.h"
 #elif FUZZ_DKIM2_TARGET == FUZZ_DKIM2_RECIPE
 # include "../dkim2-recipe.h"
+#elif FUZZ_DKIM2_TARGET == FUZZ_DKIM2_DSN
+# include "../dkim2-dsn.h"
+
+/* Offline resolver stub: the DSN authenticator verifies the embedded original's
+** chain, so steer key lookups away from the network during fuzzing. */
+static char *
+fuzz_dns_stub(void *ctx, const char *qname, dkim2_dns_status_t *status)
+{
+	(void) ctx;
+	(void) qname;
+	*status = DKIM2_DNS_NOKEY;
+	return NULL;
+}
 #endif
 
 int
@@ -75,6 +89,17 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	}
 #elif FUZZ_DKIM2_TARGET == FUZZ_DKIM2_RECIPE
 	dkim2_recipe_free(dkim2_recipe_parse(s, size));
+#elif FUZZ_DKIM2_TARGET == FUZZ_DKIM2_DSN
+	{
+		dkim2_verify_opts_t opts;
+		dkim2_verify_result_t res;
+
+		memset(&opts, 0, sizeof opts);
+		opts.vo_dns_txt = fuzz_dns_stub;
+		memset(&res, 0, sizeof res);
+		if (dkim2_dsn_authenticate(s, size, &opts, &res) == 0)
+			dkim2_verify_result_clear(&res);
+	}
 #endif
 
 	free(s);

@@ -63,6 +63,7 @@ if(WITH_DKIM2)
         "fuzz-dkim2-key=4"
         "fuzz-dkim2-json=5"
         "fuzz-dkim2-recipe=6"
+        "fuzz-dkim2-dsn=7"
     )
 
     foreach(spec IN LISTS _dkim2_fuzz_targets)

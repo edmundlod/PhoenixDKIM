@@ -13,9 +13,10 @@
 | # | Item | State |
 |---|------|-------|
 | 1 | `nd=` emission (library primitive + knob) | **DONE** |
-| 2 | DSN (§12): library + CLI + tests | **TODO** (next big push) |
+| 2 | DSN (§12): library + CLI + tests | **DONE** |
 | 3 | `docs/dkim2-implemented.md` status doc | TODO |
 | 4 | Milestone git tags (spec02 / spec03) | TODO (needs operator present — GPG) |
+| 5 | Snapshot store: 5–7 day retention window + GC (for DSN retries) | TODO (separate; on-disk store exists, no TTL yet) |
 
 ## Cross-cutting decisions (settled — do not relitigate)
 
@@ -63,7 +64,25 @@ Verified: 7/7 DKIM2 ctests pass; clean in `build-dkim2` and `build-strict`.
 
 ---
 
-## Item 2 — DSN (§12): library + CLI + offline tests  ← START HERE
+## Item 2 — DSN (§12): library + CLI + offline tests  ✅ DONE
+
+Landed: `libphoenixdkim/dkim2-dsn.{c,h}` (`dkim2_dsn_generate` /
+`dkim2_dsn_propagate` / `dkim2_dsn_authenticate` / `dkim2_dsn_align`), the
+`phoenixdkim2-dsn` CLI (`generate` / `propagate` / `authenticate`) + `.8` man
+page, tests `tests/t-dkim2-dsn.c`, and the `fuzz-dkim2-dsn` target (authenticate
+parse path). Strict alignment is the swappable `dkim2_dsn_align`. No milter
+changes. Verified: 8/8 DKIM2 ctests pass; clean + leak-free in `build-dkim2` and
+`build-strict`; 20k-run fuzz smoke clean; CLI round-trips.
+
+Two honest boundaries (also in `dkim2-dev-guide.md` drift-watch): (a) the MTA
+bounce-path wiring is **out of scope and unresolved upstream** — Bron will write
+up the "outbound client, next hop rejects" case; (b) a `"b":null` irreversible
+body propagates as `text/rfc822-headers` **without** recipe-reverted headers, and
+`authenticate` reports a headers-only embedded as PERMERROR. The reusable
+on-disk snapshot store (`phoenixdkim-dkim2store`) has no retention/GC yet — see
+Item 5.
+
+Original design notes (kept for reference):
 
 Mirror `brong/lib/Mail/DKIM2/DSN.pm`. **No milter changes.**
 
@@ -132,6 +151,124 @@ rollback needed for tagging.
 - Annotated (`git tag -a`), GPG-signed per repo convention. Document the scheme in
   `dkim2-dev-guide.md`. **Run with the operator present** (GPG pinentry can time
   out).
+
+---
+
+## Item 5 — Snapshot store: retention window + GC
+
+The DKIM2 snapshot store (`phoenixdkim-dkim2store.c`) is the persistence DSN
+propagation (and modifying re-sign) leans on. It is already **on disk**
+(`DKIM2SnapshotDirectory`, atomic temp+rename, mode 0600, 2-char shard dirs,
+keyed by SHA-256 of the canonical Message-Instance) — so it survives reboot; the
+RAM-loss worry doesn't apply. What it lacks is a **retention policy**: it has
+`put`/`get`/`remove` only, removal is explicit (on outbound re-sign success),
+and there is no TTL/expiry/GC. To cover the SMTP retry window a DSN may need
+(≈5–7 days) the snapshot must be retained that long *and* then garbage-collected
+so disk doesn't grow unbounded. Decide between (a) a time-based prune by mtime (a
+periodic sweep over the existing on-disk store — lighter, keeps the durability
+guarantee Bron described) and (b) moving to a KV store with native TTL (Redis).
+This is also the WG **retention** held-draft question (Appendix A) and ties into
+`reference_dkim2-modifying-resign-model`. Independent of Items 2–4; start after
+the DSN library is reviewed.
+
+---
+
+## CLI usage & MTA integration (Postfix) — the deployment shape
+
+The library does the DKIM2 work; the `phoenixdkim2-dsn` CLI is the invokable
+front end (reads a message on stdin, writes the signed DSN to stdout, prints the
+destination on stderr). It is deliberately a stdin→stdout filter — the same split
+the reference draws (`Mail::DKIM2::DSN` = brain, `bin/dkim2-reflector.pl` = the
+Postfix glue). It earns its place even before MTA glue lands:
+
+1. it makes the chain testable/interop-checkable without an MTA (run against
+   `dkim2wg/interop`);
+2. it is the reusable engine any MTA integration calls — the integration is just
+   *routing + feeding + re-injecting*, the CLI is the DKIM2 brain;
+3. a milter **can't** do DSNs at all (the SMTP session is gone after `250`, and
+   the MTA's async bounce path never calls back into the milter), so a
+   separately-invokable tool is the only shape that works.
+
+### What works today — `generate` (end-MTA bounce, cases 1 & 2)
+
+**"DSNs only" = scope by routing.** Send only the addresses you want bounced to a
+custom `pipe` transport; nothing else ever touches it.
+
+`master.cf`:
+
+    dkim2dsn  unix  -  n  n  -  -  pipe
+      flags=Rq user=dkim2 null_sender=
+      argv=/usr/local/sbin/dkim2-dsn-bounce ${sender} ${nexthop}
+
+`main.cf` (scope it — a per-domain catchall, or a dedicated bounce address):
+
+    transport_maps = hash:/etc/postfix/dkim2dsn_transport
+    # dkim2dsn_transport:   bounce-me@example.com   dkim2dsn:
+
+**"Pass it the correct info":** a `pipe` transport hands the message body on the
+program's **stdin**, and Postfix expands envelope macros into `argv` —
+`${sender}` (original MAIL FROM = who to bounce to), `${recipient}` /
+`${original_recipient}`, `${nexthop}` (recipient domain → the DSN `d=`),
+`${client_address}`, … So the wrapper gets the message on stdin and the envelope
+as arguments.
+
+The wrapper (mirrors `bin/dkim2-reflector.pl`) runs the CLI and **re-injects on a
+path that does NOT re-run the signing milter** (it's already signed):
+
+    #!/bin/sh
+    # $1 = sender to bounce to, $2 = recipient domain (-> DSN d=)
+    /usr/sbin/phoenixdkim2-dsn generate \
+        --key /etc/phoenixdkim/dsn.key --selector dsn \
+        --domain "$2" --to "$1" \
+      | /usr/sbin/sendmail -G -i -f '<>' -- "$1"
+    # sendmail/pickup carries no smtpd milters; or use a submission service with
+    # smtpd_milters= empty, or -o receive_override_options=no_milters.
+
+That is the concrete answer to "what's the point of the CLI": this recipe is the
+point, and the CLI is the component it invokes.
+
+### Which post-acceptance bounce triggers can actually hook in
+
+"Recipient unknown" is only one of several reasons an end-MTA bounces *after*
+it has already answered `250`. The governing principle: **the CLI hooks in
+wherever a program you control owns the post-`250` reject decision.** Postfix
+gives you those control points (transports, content filters, the LDA); the one
+trigger you cannot cleanly intercept is one Postfix decides entirely inside its
+own non-pluggable `bounce(8)` daemon.
+
+| Trigger (after `250`) | Who decides | CLI hook |
+|---|---|---|
+| Recipient unknown (catchall / deferred validation) | alias/transport resolution | route address → `pipe` transport wrapper (recipe above) ✓ |
+| After-queue content filter / AV / antispam reject | *your* `content_filter` program | filter calls the CLI on its reject path + re-injects ✓ (cleanest) |
+| Sieve / LDA-level reject (e.g. Dovecot `reject`) | the LDA | hookable only if the LDA re-injects its reject; else → `bounce(8)` ◑ |
+| Mailbox full / over quota at delivery | LDA 5xx → `bounce(8)` | ✗ own the LDA, or unsafe `internal_mail_filter_classes=bounce`, or wait |
+| Alias/forward expands to a failing target | Postfix delivery → `bounce(8)` | ✗ same as quota |
+| Forwarder relayed, next hop 5xx | outbound `smtp` → `bounce(8)` | ✗ the `propagate` gap (Bron's write-up) |
+
+**Escape hatch that turns several `✗` rows into `✓`: own the final delivery
+step.** A forwarder does this naturally (its custom transport calls `propagate`
+on 5xx). A true end-MTA can too, by putting a thin proxy in front of its LDA
+(e.g. wrapping Dovecot LMTP) so quota / mailbox failures return to *your* code,
+which then calls `generate`. Heavier, but it is the general mechanism — and the
+one `internal_mail_filter_classes` only badly approximates.
+
+### What is NOT solved — `propagate` (forwarder, next hop rejects, case 3)
+
+When Postfix is the *outbound* SMTP client and the next hop returns 5xx, its own
+`bounce` daemon generates the DSN to the sender — and it is **not DKIM2-aware**:
+it won't undo our recipe modification, embed the original chain, or re-sign with
+`mf=<>`. There is no clean native Postfix hook for "outbound delivery failed,
+here is the original message + the rejection, run my program." `propagate` is
+written and correct (it even *takes a DSN as input*), but **how Postfix hands it
+the right input at the right moment** is exactly the question Bron said he'd write
+up. Do **not** build bespoke glue for this until he does — watch the thread
+(Appendix A, Email 1).
+
+`internal_mail_filter_classes = bounce` can push Postfix's own bounces through
+`non_smtpd_milters`, but Postfix itself flags it unsafe, it runs *all* non-smtpd
+milters (not just DKIM2), and it only signs whatever the bounce daemon already
+produced — it does none of the chain work. So it covers a weak `generate`, not
+`propagate`.
 
 ---
 

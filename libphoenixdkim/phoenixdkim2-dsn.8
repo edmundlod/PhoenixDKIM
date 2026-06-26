@@ -1,0 +1,151 @@
+.TH phoenixdkim2-dsn 8 "PhoenixDKIM"
+.SH NAME
+.B phoenixdkim2-dsn
+\- generate, propagate, or authenticate a DKIM2 Delivery Status Notification (test tool)
+.SH SYNOPSIS
+.B phoenixdkim2-dsn generate
+\-\-key F \-\-domain D \-\-selector S
+[\-\-alg A]
+[\-\-reason R]
+[\-\-status S]
+[\-\-action A]
+[\-\-reporting\-mta M]
+[\-\-to ADDR]
+[\-\-final\-recipient ADDR]
+.br
+.B phoenixdkim2-dsn propagate
+\-\-key F \-\-domain D \-\-selector S
+[\-\-alg A]
+.br
+.B phoenixdkim2-dsn authenticate
+[\-\-dns\-fixture FILE]
+[\-\-mail\-from "<a@b>"]
+[\-\-ignore\-timestamps]
+.SH DESCRIPTION
+.B phoenixdkim2-dsn
+implements the three DKIM2 Delivery Status Notification roles of
+draft\-ietf\-dkim\-dkim2\-spec Section 12.  The message is read on standard
+input; the generated or propagated DSN is written to standard output, and the
+address it should be sent to is reported on standard error.
+.PP
+A DKIM2 DSN is itself a DKIM2\-signed message, so the recipient can authenticate
+that the bounce really came from a hop on the original delivery path rather than
+from a third party forging a failure.  The signer always uses an empty
+.I MAIL FROM
+.RI ( <> )
+so a bounce cannot itself bounce, and the output carries exactly one
+.I Message\-Instance
+and one
+.I DKIM2\-Signature.
+.PP
+This tool exercises the DKIM2 DSN library against fixtures without an MTA; it is
+.B not
+the production bounce path.  How an MTA invokes a tool like this on its bounce
+path (a Postfix
+.IR pipe (8)
+transport, a per\-domain catchall alias) is a per\-deployment integration
+question still open upstream.
+.PP
+Built only when PhoenixDKIM is compiled with experimental DKIM2 support
+.RI ( WITH_DKIM2 ).
+.SH SUBCOMMANDS
+.TP
+.B generate
+Build and sign a fresh 3\-part
+.I multipart/report
+DSN for the inbound message on standard input, addressed back to the sender
+(an end\-MTA bounce).  When the inbound message is DKIM2\-signed, the DSN
+.I d=
+must align with the top signature's
+.I rt=
+(recipient) domain.
+.TP
+.B propagate
+Propagate a received DSN upstream (Section 12.1.1): undo this forwarder's own
+.I Message\-Instance
+modification on the embedded original, strip the
+.I DKIM2\-Signature
+it added, re\-address the DSN to the
+.I MAIL FROM
+of the now\-top signature, and re\-sign it as a new message.  If the embedded
+body cannot be recovered the embedded original is emitted as
+.I text/rfc822\-headers.
+.TP
+.B authenticate
+Verify an inbound DSN (Section 12.1.2): the embedded original's DKIM2 chain is
+verified and the DSN's own
+.I d=
+is checked for alignment with the embedded original's highest\-\fIi=\fR
+.I rt=
+domain.  Keys come from live DNS, or from a
+.I \-\-dns\-fixture
+file of "qname<WSP>TXT\-record" lines for offline testing.
+.SH OPTIONS
+.TP
+.I \-\-key F
+PEM private key file (signing subcommands).
+.TP
+.I \-\-domain D
+The signing domain
+.RI ( d= ).
+Chosen so it aligns (same\-or\-subdomain) with the original's recipient
+.RI ( rt= )
+domain.
+.TP
+.I \-\-selector S
+The key selector
+.RI ( s= ).
+.TP
+.I \-\-alg A
+Signing algorithm
+.RI ( rsa-sha256 " or " ed25519-sha256 );
+inferred from the key when omitted.
+.TP
+.I \-\-reason R ", " \-\-status S ", " \-\-action A ", " \-\-reporting-mta M ", " \-\-final-recipient ADDR
+Text fields of a generated DSN (defaults: a generic reason, 5.7.1, failed, the
+signing domain, and the original
+.I To:
+respectively).
+.TP
+.I \-\-to ADDR
+Override the bounce destination of a generated DSN; by default it is the top
+signature's
+.I mf=,
+else the original
+.I From:.
+.TP
+.I \-\-mail-from "<a@b>"
+Bind the live envelope sender when authenticating.
+.TP
+.I \-\-ignore-timestamps
+Skip the 14\-day signature\-age check when authenticating.
+.SH EXIT STATUS
+For
+.B generate
+and
+.B propagate:
+.B 0
+on success,
+.B 1
+on a generation failure (alignment, missing destination/upstream, signing), and
+.B 2
+on a usage error.
+.PP
+For
+.B authenticate,
+mirroring the verifier:
+.B 0
+pass,
+.B 1
+fail,
+.B 2
+permerror,
+.B 3
+temperror,
+.B 4
+none.
+.SH SEE ALSO
+.I phoenixdkim2-sign (8),
+.I phoenixdkim2-verify (8),
+.I phoenixdkim2-undo (8),
+.I phoenixdkim (8)
