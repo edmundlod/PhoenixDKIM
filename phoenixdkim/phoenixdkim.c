@@ -10312,6 +10312,113 @@ dkimf_dnssec_validating(struct dkimf_config *conf)
 }
 
 /*
+**  DKIMF_SIG_RESULT -- classify one signature's verification verdict
+**
+**  Maps a DKIM_SIGINFO to its RFC 8601 result word ("pass", "fail",
+**  "neutral", "policy", "temperror", "permerror").  Crucially this is
+**  body-hash aware: a signature whose crypto verified but whose body hash did
+**  not (dkim_sig_getbh() == DKIM_SIGBH_MISMATCH) is a "fail", even though
+**  dkim_sig_geterror() reports DKIM_SIGERROR_OK for that case -- so a caller
+**  keying off the error string alone would mislabel it as good.
+**
+**  Parameters:
+**  	sig -- signature to classify
+**  	reason -- (out) human-readable reason for a non-pass verdict, or NULL
+**
+**  Return value:
+**  	A static result-word string (never NULL).
+**
+**  NOTE: this is the single source of truth for a signature's verdict.  It is
+**  used both by the Authentication-Results generator (dkimf_ar_all_sigs) and
+**  by the per-signature LogResults output in mlfi_eom(), so the header and the
+**  log can never disagree about a signature.  Keep both callers routed through
+**  here rather than reimplementing the ladder.
+*/
+
+static const char *
+dkimf_sig_result(DKIM_SIGINFO *sig, const char **reason)
+{
+	unsigned int sigflag;
+	int sigerror;
+
+	assert(sig != NULL);
+	assert(reason != NULL);
+
+	*reason = NULL;
+
+	sigflag = dkim_sig_getflags(sig);
+	sigerror = dkim_sig_geterror(sig);
+
+	if (sigflag & DKIM_SIGFLAG_IGNORE)
+	{
+		return "policy";
+	}
+	else if ((sigflag & DKIM_SIGFLAG_PASSED) != 0 &&
+	    dkim_sig_getbh(sig) == DKIM_SIGBH_MATCH)
+	{
+		return "pass";
+	}
+	else if (sigerror == DKIM_SIGERROR_MULTIREPLY ||
+	         sigerror == DKIM_SIGERROR_KEYFAIL ||
+	         sigerror == DKIM_SIGERROR_DNSSYNTAX)
+	{
+		return "temperror";
+	}
+	else if (sigerror == DKIM_SIGERROR_KEYTOOSMALL)
+	{
+		*reason = dkim_sig_geterrorstr(sigerror);
+		return "policy";
+	}
+	else if (sigerror == DKIM_SIGERROR_WEAKALG)
+	{
+		/*
+		**  RFC 8301: the library short-circuited this rsa-sha1
+		**  signature, so it never verified.  Report it as "neutral"
+		**  rather than "fail"; the On-WeakAlgorithm disposition is
+		**  applied in mlfi_eom().
+		*/
+
+		*reason = dkim_sig_geterrorstr(sigerror);
+		return "neutral";
+	}
+	else if ((sigflag & DKIM_SIGFLAG_PROCESSED) != 0 &&
+	         ((sigflag & DKIM_SIGFLAG_PASSED) == 0 ||
+	          dkim_sig_getbh(sig) != DKIM_SIGBH_MATCH))
+	{
+		*reason = dkim_sig_geterrorstr(sigerror);
+		return "fail";
+	}
+	/*
+	**  dkim_sig_geterror() returns int while the sentinel macros are u_int
+	**  (see dkim.h); cast locally to keep the compare u_int == u_int.
+	*/
+	else if ((u_int) sigerror != DKIM_SIGERROR_UNKNOWN &&
+	         (u_int) sigerror != DKIM_SIGERROR_OK)
+	{
+		/*
+		**  These are parse-time rejections: the signature was
+		**  short-circuited before any DNS lookup or crypto, so it was
+		**  never actually verified.  Emit a "reason" so the bare
+		**  "permerror" is explained.  An expired signature is a
+		**  permitted permanent failure (RFC 6376 s3.5, "x="); spell out
+		**  that we declined to verify it rather than that the crypto
+		**  failed, since the two are easily confused.
+		*/
+
+		if (sigerror == DKIM_SIGERROR_EXPIRED)
+			*reason = "signature expired; not verified";
+		else
+			*reason = dkim_sig_geterrorstr(sigerror);
+
+		return "permerror";
+	}
+	else
+	{
+		return "neutral";
+	}
+}
+
+/*
 **  DKIMF_AR_ALL_SIGS -- append Authentication-Results items for all signatures
 **
 **  Parameters:
@@ -10342,7 +10449,6 @@ dkimf_ar_all_sigs(char *hdr, size_t hdrlen, DKIM *dkim,
 	if (dstatus == DKIM_STAT_OK)
 	{
 		int c;
-		int sigerror;
 		DKIM_STAT ts;
 		u_int keybits;
 		size_t ssl;
@@ -10357,12 +10463,10 @@ dkimf_ar_all_sigs(char *hdr, size_t hdrlen, DKIM *dkim,
 
 		for (c = 0; c < nsigs; c++)
 		{
-			unsigned int sigflag;
+			const char *reasonstr;
 			dnssec = NULL;
 
 			memset(comment, '\0', sizeof comment);
-
-			sigerror = dkim_sig_geterror(sigs[c]);
 
 			if (dkim_sig_getkeysize(sigs[c],
 			                        &keybits) != DKIM_STAT_OK)
@@ -10379,108 +10483,18 @@ dkimf_ar_all_sigs(char *hdr, size_t hdrlen, DKIM *dkim,
 				                           &ssl);
 			}
 
-			sigflag = dkim_sig_getflags(sigs[c]);
-			if (sigflag & DKIM_SIGFLAG_IGNORE)
-			{
-				result = "policy";
-			}
-			else if ((sigflag & DKIM_SIGFLAG_PASSED) != 0 &&
-			    dkim_sig_getbh(sigs[c]) == DKIM_SIGBH_MATCH)
-			{
-				result = "pass";
-			}
-			else if (sigerror == DKIM_SIGERROR_MULTIREPLY ||
-			         sigerror == DKIM_SIGERROR_KEYFAIL ||
-			         sigerror == DKIM_SIGERROR_DNSSYNTAX)
-			{
-				result = "temperror";
-			}
-			else if (sigerror == DKIM_SIGERROR_KEYTOOSMALL)
-			{
-				const char *err;
-
-				result = "policy";
-
-				err = dkim_sig_geterrorstr(dkim_sig_geterror(sigs[c]));
-				if (err != NULL)
-				{
-					snprintf(comment, sizeof comment,
-					         " reason=\"%s\"", err);
-				}
-			}
-			else if (sigerror == DKIM_SIGERROR_WEAKALG)
-			{
-				const char *err;
-
-				/*
-				**  RFC 8301: the library short-circuited this
-				**  rsa-sha1 signature, so it never verified.
-				**  Report it as "neutral" rather than "fail";
-				**  the On-WeakAlgorithm disposition is applied in
-				**  mlfi_eom().
-				*/
-
-				result = "neutral";
-
-				err = dkim_sig_geterrorstr(sigerror);
-				if (err != NULL)
-				{
-					snprintf(comment, sizeof comment,
-					         " reason=\"%s\"", err);
-				}
-			}
-			else if ((sigflag & DKIM_SIGFLAG_PROCESSED) != 0 &&
-			         ((sigflag & DKIM_SIGFLAG_PASSED) == 0 ||
-			          dkim_sig_getbh(sigs[c]) != DKIM_SIGBH_MATCH))
-			{
-				const char *err;
-
-				result = "fail";
-
-				err = dkim_sig_geterrorstr(dkim_sig_geterror(sigs[c]));
-				if (err != NULL)
-				{
-					snprintf(comment, sizeof comment,
-					         " reason=\"%s\"", err);
-				}
-			}
 			/*
-			**  dkim_sig_geterror() returns int while the sentinel
-			**  macros are u_int (see dkim.h); cast locally to keep
-			**  the compare u_int == u_int.
+			**  Classify the signature (pass/fail/neutral/...) via
+			**  the shared helper, then render its reason (if any)
+			**  into the Authentication-Results "reason=" comment.
+			**  The DNSSEC handling below may still override result.
 			*/
-			else if ((u_int) sigerror != DKIM_SIGERROR_UNKNOWN &&
-			         (u_int) sigerror != DKIM_SIGERROR_OK)
+
+			result = dkimf_sig_result(sigs[c], &reasonstr);
+			if (reasonstr != NULL)
 			{
-				const char *err;
-
-				result = "permerror";
-
-				/*
-				**  These are parse-time rejections: the signature
-				**  was short-circuited before any DNS lookup or
-				**  crypto, so it was never actually verified.  Emit
-				**  a "reason" so the bare "permerror" is explained.
-				**  An expired signature is a permitted permanent
-				**  failure (RFC 6376 s3.5, "x="); spell out that we
-				**  declined to verify it rather than that the crypto
-				**  failed, since the two are easily confused.
-				*/
-
-				if (sigerror == DKIM_SIGERROR_EXPIRED)
-					err = "signature expired; not verified";
-				else
-					err = dkim_sig_geterrorstr(sigerror);
-
-				if (err != NULL)
-				{
-					snprintf(comment, sizeof comment,
-					         " reason=\"%s\"", err);
-				}
-			}
-			else
-			{
-				result = "neutral";
+				snprintf(comment, sizeof comment,
+				         " reason=\"%s\"", reasonstr);
 			}
 
 			dnssec = NULL;
@@ -14426,19 +14440,30 @@ mlfi_eom(SMFICTX *ctx)
 
 			if (lstatus == DKIM_STAT_OK)
 			{
-				DKIM_SIGERROR err;
 				size_t len;
 				const char *domain;
 				const char *selector;
-				const char *errstr;
+				const char *result;
+				const char *reasonstr;
 				char substr[BUFRSZ];
 
 				for (c = 0; c < nsigs; c++)
 				{
 					domain = (const char *) dkim_sig_getdomain(sigs[c]);
 					selector = (const char *) dkim_sig_getselector(sigs[c]);
-					err = dkim_sig_geterror(sigs[c]);
-					errstr = dkim_sig_geterrorstr(err);
+
+					/*
+					**  Emit a clear pass/fail verdict word via the
+					**  shared classifier (also used by
+					**  dkimf_ar_all_sigs, so the log and the
+					**  Authentication-Results header can never
+					**  disagree).  The old line logged the error
+					**  string alone, so a passing signature read as
+					**  the confusing result="no signature error"
+					**  and no line carried a clean pass/fail word.
+					*/
+
+					result = dkimf_sig_result(sigs[c], &reasonstr);
 
 					memset(substr, '\0', sizeof substr);
 					len = sizeof substr;
@@ -14450,8 +14475,7 @@ mlfi_eom(SMFICTX *ctx)
 
 					if (lstatus == DKIM_STAT_OK &&
 					    domain != NULL &&
-					    selector != NULL &&
-					    errstr != NULL)
+					    selector != NULL)
 					{
 						if (dkimf_dstring_len(dfc->mctx_tmpstr) > 0)
 						{
@@ -14460,12 +14484,25 @@ mlfi_eom(SMFICTX *ctx)
 							                   2);
 						}
 
-						dkimf_dstring_printf(dfc->mctx_tmpstr,
-						                     "signature=%s domain=%s selector=%s result=\"%s\"",
-						                     substr,
-						                     domain,
-						                     selector,
-						                     errstr);
+						if (reasonstr != NULL)
+						{
+							dkimf_dstring_printf(dfc->mctx_tmpstr,
+							                     "signature=%s domain=%s selector=%s result=%s reason=\"%s\"",
+							                     substr,
+							                     domain,
+							                     selector,
+							                     result,
+							                     reasonstr);
+						}
+						else
+						{
+							dkimf_dstring_printf(dfc->mctx_tmpstr,
+							                     "signature=%s domain=%s selector=%s result=%s",
+							                     substr,
+							                     domain,
+							                     selector,
+							                     result);
+						}
 					}
 				}
 
