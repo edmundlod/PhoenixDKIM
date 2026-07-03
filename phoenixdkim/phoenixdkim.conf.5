@@ -674,9 +674,30 @@ multi-algorithm signing in production.
 .I LogResults (boolean)
 If logging is enabled (see
 .I Syslog
-below), requests that the results of evaluation of all signatures that were
-at least partly intact (i.e., the "d=", "s=", and "b=" tags could be
-extracted).  Also enables a single structured (key=value) summary line per
+below), logs a per-signature result line for every signature that was at
+least partly intact (i.e., the "d=", "s=", and "b=" tags could be
+extracted), of the form
+.B "signature=<b> domain=<d> selector=<s> result=<verdict>"
+with an added
+.B reason=\(dq...\(dq
+for non-passing signatures.  The
+.I result
+is the RFC 8601 verdict word
+.RB ( pass ,
+.BR fail ,
+.BR neutral ,
+.BR policy ,
+.BR temperror ,
+or
+.BR permerror )
+and is the same verdict placed in the
+.I Authentication-Results
+header, so the log and the header always agree.  Because the summary line
+below and the "verification successful" message reflect only the
+determinative signature, this per-signature line is the only place the
+result of a non-determinative signature (for example one that fails because
+the body was modified in transit) is surfaced.
+Also enables a single structured (key=value) summary line per
 message, of the form
 .B "summary action=verify result=pass d=example.com a=rsa-sha256 sigs=1"
 (for verification) or
