@@ -6,8 +6,14 @@ phoenixdkim (1.0.0+dkim2exp1-1) UNRELEASED; urgency=medium
     and the phoenixdkim2-sign/-verify test CLIs. Default behaviour is
     unchanged: DKIM2 stays off unless DKIM2Mode is set. Not for upload --
     DKIM2 is an unfinished IETF draft and its ABI is not frozen.
+  * Package the phoenixdkim2-undo and phoenixdkim2-dsn test CLIs (and their
+    man pages) in phoenixdkim-tools; phoenixdkim2-dsn generates and propagates
+    DKIM2 Delivery Status Notifications (draft §12).
+  * Fix: emit the bracketed RFC5321 reverse-path in DKIM2-Signature mf=/rt=,
+    so the interop reference implementation accepts the chain instead of
+    rejecting mf= as "not a bracketed RFC5321 reverse-path".
 
- -- Edmund Lodewijks <edmund@proteamail.com>  Tue, 23 Jun 2026 20:11:24 +0200
+ -- Edmund Lodewijks <edmund@proteamail.com>  Fri, 03 Jul 2026 12:00:00 +0200
 
 phoenixdkim (1.0.0-1) trixie; urgency=medium
 
