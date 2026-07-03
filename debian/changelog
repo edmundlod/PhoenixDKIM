@@ -1,4 +1,4 @@
-phoenixdkim (1.0.0+dkim2exp1-1) UNRELEASED; urgency=medium
+phoenixdkim (1.0.0~dkim2exp1-1) UNRELEASED; urgency=medium
 
   * Experimental: enable the DKIM2 (draft-ietf-dkim-dkim2-spec) build
     (-DWITH_DKIM2=ON), pulling in libcjson-dev. Adds the DKIM2-core chain
