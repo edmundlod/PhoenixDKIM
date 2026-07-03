@@ -513,6 +513,65 @@ of this filter:
 .I DKIM_TMPDIR
 The directory to use when creating temporary files.  The default is
 .I /tmp.
+.SH DKIM2 (EXPERIMENTAL)
+This build may include an experimental implementation of
+.B DKIM2
+.RI ( draft-ietf-dkim-dkim2-spec-03 ),
+which is off by default and is
+.B not
+production-ready: the draft is unfinished and its tag and header details will
+still change.  It is provided for enthusiasts wishing to interop-test against
+the reference implementation, not for real mail flow.
+.PP
+DKIM2 signs and re-signs at every hop, so the filter must be the
+.B last
+component to touch an outbound message and the
+.B first
+on inbound, and nothing may re-encode the message after it is signed.  On
+Postfix this means, in addition to the usual milter sockets:
+.TP
+.B Milter order
+Set the milter list per service in
+.IR master.cf :
+this filter
+.B first
+on the inbound
+.I smtpd
+(so verification precedes any change) and
+.B last
+on the submission services (so the signature covers other milters' changes).
+.TP
+.B disable_mime_output_conversion = yes
+The 8bit\(->7bit down-conversion runs in the delivery agent, after every
+milter; without this a signed message can be re-encoded and its signature
+broken.  It has no effect on the inbound
+.IR smtpd ,
+so set it globally or on the delivery transport.
+.TP
+.B internal_mail_filter_classes = bounce
+Routes the MTA's own bounces through the filter so DKIM2 Delivery Status
+Notifications are signed.  Keep
+.I non_smtpd_milters
+sign-only (this filter alone) so bounces are never re-injected.
+.PP
+Also ensure any
+.I header_checks
+do not strip a header that the DKIM2 signature covers; these run in
+.IR cleanup (8)
+.B after
+the milters, so a removed signed header breaks verification.
+.RB ( User-Agent
+is a common trap \(em it is not on the skip-list.)
+.PP
+See
+.I docs/testing-dkim2.md
+for the full walk-through and
+.IR phoenixdkim2-sign (8),
+.IR phoenixdkim2-verify (8),
+.IR phoenixdkim2-undo (8),
+and
+.IR phoenixdkim2-dsn (8)
+for offline testing.
 .SH NOTES
 When using DNS timeouts (see the
 .I \-T
