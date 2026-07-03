@@ -104,6 +104,38 @@ dkim2_b64_str(const char *s)
 	return dkim2_b64_bytes((const unsigned char *) s, strlen(s));
 }
 
+/* base64 an SMTP path, ensuring it is a bracketed RFC5321 reverse/forward-path
+** (spec-03 Section 8.5, "mf=").  The live SMTP envelope may reach us with the
+** angle brackets already stripped; a bare address is wrapped, while an
+** already-bracketed value and the null sender "<>" are emitted intact.  Peers
+** validate this strictly (the interop dkim2-milter.pl rejects a bare address
+** as "not a bracketed RFC5321 reverse-path"). */
+static char *
+dkim2_b64_path(const char *s)
+{
+	size_t n;
+	char *tmp;
+	char *out;
+
+	if (s == NULL || s[0] == '\0')
+		return dkim2_b64_str("<>");
+
+	n = strlen(s);
+	if (s[0] == '<' && s[n - 1] == '>')
+		return dkim2_b64_str(s);
+
+	tmp = malloc(n + 3);
+	if (tmp == NULL)
+		return NULL;
+	tmp[0] = '<';
+	memcpy(tmp + 1, s, n);
+	tmp[n + 1] = '>';
+	tmp[n + 2] = '\0';
+	out = dkim2_b64_str(tmp);
+	free(tmp);
+	return out;
+}
+
 /* Build a DKIM2-Signature value; sig_b64 == "" yields the incomplete form.
 ** When nd (next-hop domain) is non-NULL/non-empty this is an imaginary
 ** forwarding hop (spec-03 Section 8.7): emit nd= and omit mf=/rt=; otherwise
@@ -359,7 +391,7 @@ dkim2_sign(const dkim2_sign_params_t *p,
 	}
 
 	/* Encode the SMTP envelope. */
-	mf_b64 = dkim2_b64_str(p->sp_mf != NULL ? p->sp_mf : "<>");
+	mf_b64 = dkim2_b64_path(p->sp_mf);
 	if (mf_b64 == NULL)
 		goto done;
 	rt_b64 = calloc(p->sp_rt_count ? p->sp_rt_count : 1, sizeof *rt_b64);
@@ -367,7 +399,7 @@ dkim2_sign(const dkim2_sign_params_t *p,
 		goto done;
 	for (rt_n = 0; rt_n < p->sp_rt_count; rt_n++)
 	{
-		rt_b64[rt_n] = dkim2_b64_str(p->sp_rt[rt_n]);
+		rt_b64[rt_n] = dkim2_b64_path(p->sp_rt[rt_n]);
 		if (rt_b64[rt_n] == NULL)
 			goto done;
 	}

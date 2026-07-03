@@ -254,6 +254,7 @@ if(WITH_DKIM2)
             dkim2-verify.c
             dkim2-recipe.c
             dkim2-eml.c
+            dkim2-dsn.c
         )
     else()
         message(FATAL_ERROR
@@ -502,7 +503,7 @@ apply_sanitizers(phoenixdkim_static)
 # against interop fixtures without an MTA.  Built only with WITH_DKIM2; the eml
 # splitter now lives in the library (the milter's snapshot re-sign uses it too).
 if(WITH_DKIM2)
-    foreach(_dkim2_tool sign verify undo)
+    foreach(_dkim2_tool sign verify undo dsn)
         add_executable(phoenixdkim2-${_dkim2_tool}
             phoenixdkim2-${_dkim2_tool}.c)
         target_include_directories(phoenixdkim2-${_dkim2_tool}
@@ -521,12 +522,14 @@ if(WITH_DKIM2)
     # other phoenixdkim* tools), only with DKIM2.
     include(GNUInstallDirs)
     install(TARGETS phoenixdkim2-sign phoenixdkim2-verify phoenixdkim2-undo
+            phoenixdkim2-dsn
         RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR}
     )
     install(FILES
         phoenixdkim2-sign.8
         phoenixdkim2-verify.8
         phoenixdkim2-undo.8
+        phoenixdkim2-dsn.8
         DESTINATION ${CMAKE_INSTALL_MANDIR}/man8
     )
 endif()

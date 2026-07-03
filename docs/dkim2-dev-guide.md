@@ -51,7 +51,8 @@ All compiled only under `WITH_DKIM2` (appended to `DKIM2_SOURCES` in
 | `dkim2-verify.{c,h}` | **DKIM2-core chain verification** | `dkim2_verify`, `dkim2_verify_result_clear` |
 | `dkim2-recipe.{c,h}` | body/header recipes §4/§9.2 (extended) | `dkim2_recipe_parse/format/free/apply/generate` |
 | `dkim2-eml.{c,h}` | `.eml` splitter (CLIs only, not the lib) | `dkim2_eml_parse` |
-| `phoenixdkim2-{sign,verify}.c` | standalone CLIs | — |
+| `dkim2-dsn.{c,h}` | DSN §12: generate/propagate/authenticate + alignment | `dkim2_dsn_generate/propagate/authenticate/align` |
+| `phoenixdkim2-{sign,verify,undo,dsn}.c` | standalone CLIs | — |
 
 Entry points: **`dkim2_sign()`** (`dkim2-sign.h`) and **`dkim2_verify()`**
 (`dkim2-verify.h`). Both take headers as an array of `"Name: value"` strings
@@ -488,4 +489,37 @@ it. This mirrors the reference `Signer.pm`'s single `NextDomain` parameter.
 **Deferred:** the full two-signature *delegated-key* forwarder orchestration —
 emitting an imaginary-hop `nd=` signature signed with a key for the inbound
 recipient domain *and* the real outward `mf=`/`rt=` signature in one pass
-(reference `Reflector::generate_brand`, draft §9.3). Still deferred: DSN (§12).
+(reference `Reflector::generate_brand`, draft §9.3).
+
+DSN (§12) is implemented as a library module plus a CLI, **not** a milter
+feature — see `dkim2-dsn.{c,h}` and `phoenixdkim2-dsn`. `dkim2_dsn_generate`
+builds and signs a fresh `multipart/report` bounce (one Message-Instance, one
+DKIM2-Signature, `MAIL FROM <>`); `dkim2_dsn_propagate` rebuilds the embedded
+original to the state a forwarder relayed it (one-hop recipe undo + strip the
+signature it added), re-addresses to the now-top `mf=`, and re-signs as a new
+message (§12.1.1); `dkim2_dsn_authenticate` verifies an inbound DSN's embedded
+chain and alignment (§12.1.2). Alignment is the strict, swappable predicate
+`dkim2_dsn_align`: a DSN's `d=` must be same-or-subdomain of the embedded
+original's highest-`i=` `rt=` domain (mirrors `dkim2_domain_match`). Tests:
+`tests/t-dkim2-dsn.c`; fuzz: `fuzz-dkim2-dsn` (the authenticate parse path).
+
+**DSN open / deferred pieces.**
+- **MTA bounce-path wiring is out of scope and unresolved upstream.** A milter
+  can't generate the DSN (the SMTP session is gone after `250`, and the MTA's
+  async bounce generator never calls back into it). How an operator wires the
+  CLI onto the bounce path — a Postfix `pipe(8)` transport, a per-domain
+  catchall alias, `internal_mail_filter_classes` (which Postfix itself warns is
+  unsafe) — is a per-deployment question Bron has said he will write up
+  (the "outbound SMTP client, next hop rejects" case especially). We ship the
+  library + CLI and watch for his guidance; we do **not** build MTA glue.
+- **`propagate` with a `"b":null` (irreversible body).** The embedded original is
+  emitted as `text/rfc822-headers`, but its headers are **not** recipe-reverted
+  (the recipe-apply contract bails on a null body), so the headers shown are the
+  modifying hop's, and `authenticate` reports such a headers-only embedded as
+  PERMERROR (no body to recompute the body hash). The common reversible path is
+  fully reverted and verifies. Revisit if the WG tightens irreversible-body DSN
+  handling.
+- **Retention.** `generate`/`propagate` here operate on the raw message on stdin;
+  the milter-side reuse would read the existing on-disk snapshot store
+  (`phoenixdkim-dkim2store`), which currently has **no TTL/GC** — sizing a 5–7
+  day retention window (to cover SMTP retries) plus a prune is a separate item.

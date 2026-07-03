@@ -327,6 +327,81 @@ sign_hop_f(const char *domain, const char *selector, EVP_PKEY *key,
 	assert(dkim2_sign(&p, hdrs, nh, body, strlen(body), mi, sig) == 0);
 }
 
+/* Copy a "tag=" value out of an emitted DKIM2-Signature, up to the ';'. */
+static char *
+dup_tag(const char *sig, const char *tag)
+{
+	const char *p = strstr(sig, tag);
+	const char *e;
+	char *out;
+	size_t n;
+
+	assert(p != NULL);
+	p += strlen(tag);
+	e = strchr(p, ';');
+	assert(e != NULL);
+	n = (size_t) (e - p);
+	out = malloc(n + 1);
+	assert(out != NULL);
+	memcpy(out, p, n);
+	out[n] = '\0';
+	return out;
+}
+
+/*
+**  Section 8.5: mf=/rt= carry the *bracketed* RFC5321 reverse/forward-path.
+**  A milter that hands us the bare SMTP address and one that keeps the angle
+**  brackets must produce byte-identical mf=/rt=, the wire form must be the
+**  bracketed base64, and a NULL sender must encode as "<>".  (The interop
+**  dkim2-milter.pl rejects a bare address as "not a bracketed reverse-path".)
+*/
+static void
+test_mf_bracketed(void)
+{
+	EVP_PKEY *k = genkey(EVP_PKEY_ED25519, 0);
+	const char *hdrs[] = {
+		"From: Alice <alice@example.com>",
+		"To: bob@dest.example",
+		"Subject: bracket test",
+		"Date: Mon, 23 Jun 2026 00:00:00 +0000",
+	};
+	const char *body = "Body.\r\n";
+	const char *rt_bare[] = { "bob@dest.example" };
+	const char *rt_brkt[] = { "<bob@dest.example>" };
+	char *mi = NULL, *sig_bare = NULL, *sig_brkt = NULL, *sig_null = NULL;
+	char *mf_bare, *mf_brkt, *rt_b, *rt_k, *mf_null;
+
+	/* bare and bracketed inputs must yield identical, bracketed output */
+	sign_hop("example.com", "s1", k, DKIM2_ALG_ED25519_SHA256,
+	         "alice@example.com", rt_bare, 1, hdrs, 4, body, &mi, &sig_bare);
+	free(mi); mi = NULL;
+	sign_hop("example.com", "s1", k, DKIM2_ALG_ED25519_SHA256,
+	         "<alice@example.com>", rt_brkt, 1, hdrs, 4, body, &mi, &sig_brkt);
+	free(mi); mi = NULL;
+
+	mf_bare = dup_tag(sig_bare, "mf=");
+	mf_brkt = dup_tag(sig_brkt, "mf=");
+	rt_b = dup_tag(sig_bare, "rt=");
+	rt_k = dup_tag(sig_brkt, "rt=");
+	assert(strcmp(mf_bare, mf_brkt) == 0);
+	assert(strcmp(rt_b, rt_k) == 0);
+	/* base64("<alice@example.com>") and base64("<bob@dest.example>") */
+	assert(strcmp(mf_bare, "PGFsaWNlQGV4YW1wbGUuY29tPg==") == 0);
+	assert(strcmp(rt_b, "PGJvYkBkZXN0LmV4YW1wbGU+") == 0);
+	free(mf_bare); free(mf_brkt); free(rt_b); free(rt_k);
+	free(sig_bare); free(sig_brkt);
+
+	/* NULL sender encodes as base64("<>") */
+	sign_hop("example.com", "s1", k, DKIM2_ALG_ED25519_SHA256,
+	         NULL, rt_bare, 1, hdrs, 4, body, &mi, &sig_null);
+	free(mi);
+	mf_null = dup_tag(sig_null, "mf=");
+	assert(strcmp(mf_null, "PD4=") == 0);
+	free(mf_null);
+	free(sig_null);
+	EVP_PKEY_free(k);
+}
+
 static void
 test_chain(dkim2_alg_t alg, int bits)
 {
@@ -1006,6 +1081,7 @@ main(void)
 	test_body_eol();
 	test_mi_folded();
 	test_components();
+	test_mf_bracketed();
 	test_chain(DKIM2_ALG_RSA_SHA256, 2048);
 	test_chain(DKIM2_ALG_ED25519_SHA256, 0);
 	test_recipe();

@@ -256,6 +256,38 @@ Man pages are installed for `phoenixdkim(8)`, `phoenixdkim.conf(5)`,
 
 RFC and draft reference documents are in the `docs/` directory.
 
+## Testing DKIM2 (experimental)
+
+PhoenixDKIM has an experimental **DKIM2** implementation
+(`draft-ietf-dkim-dkim2-spec-03`), off by default and not production-ready —
+the draft is unfinished and tag/header details will still change. It is here
+for enthusiasts who want to interop-test against the reference implementation,
+not for real mail flow.
+
+DKIM2 signs and re-signs at every hop, so the milter must be the **last** thing
+to touch an outbound message and the **first** on inbound, and nothing may
+re-encode the message after signing. On Postfix that means, in addition to the
+usual milter sockets:
+
+```
+# Sign last outbound / verify first inbound: set the milter order per service
+# in master.cf (PhoenixDKIM first on port 25, last on submission 587/465).
+
+# Nothing may down-convert 8bit->7bit after signing. This runs in the delivery
+# agent, so it must be global or on the delivery transport — not the inbound smtpd:
+disable_mime_output_conversion = yes
+
+# Sign the MTA's own bounces (DKIM2 DSNs), sign-only so they never re-inject:
+internal_mail_filter_classes = bounce
+non_smtpd_milters = unix:/run/phoenixdkim/phoenixdkim.sock
+```
+
+Also ensure any `header_checks` do not strip a *signed* header (`User-Agent` is
+the usual trap — it is not on the skip-list). The full walk-through, including
+testing against the `dkim2.com` reflector and reading the results, is in
+[docs/testing-dkim2.md](docs/testing-dkim2.md); the design is in
+[docs/DKIM2.md](docs/DKIM2.md).
+
 ## Known Runtime Issues
 
 ### WARNING: symbol 'X' not available
