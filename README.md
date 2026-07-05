@@ -50,7 +50,8 @@ into as needed.
 
 - **OpenSSL 3+** — all cryptography ported to the EVP high-level API
 - **Ed25519** — signing and verification per RFC 8463
-- **LMDB** — replaces BerkeleyDB for key storage
+- **LMDB** — replaces BerkeleyDB for key storage; compatible with LMDB 1.0
+  (databases are opened read-only, so the 1.0 write-path API change does not apply)
 - **CMake** — replaces autoconf/automake
 - **Lua 5.4+** — updated from Lua 5.1
 - **Dynamic key backends** — `http:`/`https:` and HashiCorp Vault (`vault:`)
