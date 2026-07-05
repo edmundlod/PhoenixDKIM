@@ -234,6 +234,7 @@ dkim2_sign(const dkim2_sign_params_t *p,
 	uint64_t next_i = 1, ref_m = 1;
 	int originator;
 	int modifying;
+	int add_instance;
 	char *mi_value = NULL;
 	char *mf_b64 = NULL;
 	char **rt_b64 = NULL;
@@ -308,15 +309,20 @@ dkim2_sign(const dkim2_sign_params_t *p,
 	** Message-Instance.  Without either it is a plain core re-sign. */
 	modifying = (!originator &&
 	    (p->sp_orig_headers != NULL || p->sp_recipe != NULL));
+	/* An opaque re-sign: add a new instance recording the current hashes but
+	** no recipe (spec-03 §9.1.6 SHOULD).  Only when nothing reversible is
+	** being recorded -- a supplied diff/recipe takes the modifying path. */
+	add_instance = (!originator && !modifying && p->sp_add_instance);
 
 	qsort(mis, nmi, sizeof *mis, dkim2_chain_cmp);
 	qsort(sigs, nsig, sizeof *sigs, dkim2_chain_cmp);
 
 	/* The originator adds Message-Instance m=1; a modifying re-signer adds the
 	** next instance with the current hashes and a recipe reverting to the
-	** previous one; a plain re-signer references the top instance and adds no
-	** MI. */
-	if (originator || modifying)
+	** previous one; an opaque re-signer (sp_add_instance) adds the next
+	** instance with the current hashes but no recipe; a plain re-signer
+	** references the top instance and adds no MI. */
+	if (originator || modifying || add_instance)
 	{
 		unsigned char hh[DKIM2_HASH_LEN], bh[DKIM2_HASH_LEN];
 		char *hh_b64 = NULL, *bh_b64 = NULL;
@@ -437,7 +443,7 @@ dkim2_sign(const dkim2_sign_params_t *p,
 			for (k = 0; k < nmi; k++)
 				EMIT_CANON(mis[k].cf_field);
 		}
-		if (originator || modifying)
+		if (originator || modifying || add_instance)
 		{
 			char *mi_field = NULL;
 
@@ -491,7 +497,7 @@ dkim2_sign(const dkim2_sign_params_t *p,
 		*sig_out = NULL;
 		goto done;
 	}
-	if ((originator || modifying) && mi_out != NULL)
+	if ((originator || modifying || add_instance) && mi_out != NULL)
 	{
 		if (asprintf(mi_out, "Message-Instance: %s", mi_value) < 0)
 		{

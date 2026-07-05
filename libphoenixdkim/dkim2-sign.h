@@ -58,6 +58,18 @@ typedef struct dkim2_sign_params
 						** to "b":null (irreversible body
 						** change); headers stay reversible.
 						** Applies to the sp_orig_* path. */
+	int		  sp_add_instance;	/* on a re-sign that records no diff
+						** (neither sp_orig_* nor sp_recipe),
+						** still add a new Message-Instance
+						** with the current hashes but *no*
+						** recipe -- an opaque re-sign that
+						** asserts "no change", e.g. restating
+						** the hashes under a newer algorithm
+						** (spec-03 §9.1.6 SHOULD).  A verifier
+						** treats the absent recipe as an
+						** identity step (see dkim2-verify.c).
+						** Ignored for the originator and when a
+						** modifying diff/recipe is supplied. */
 } dkim2_sign_params_t;
 
 /*

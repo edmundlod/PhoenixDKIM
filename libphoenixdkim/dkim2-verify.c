@@ -807,15 +807,47 @@ dkim2_verify(const char *const *headers, size_t nheaders,
 			size_t pbl = 0;
 			int ar;
 
-			/* a modifying instance must carry a recipe */
+			/* An added instance normally carries a recipe reverting to
+			** the instance below it, but spec-03 §9.1.6 makes that only a
+			** SHOULD.  A hop may legitimately add an instance with no
+			** recipe -- e.g. to restate the hashes under a newer algorithm,
+			** or when it declines to vouch for an algorithm it cannot itself
+			** check (Clayton, ietf-dkim, 2026-07-05).  Rejecting the whole
+			** message because an earlier hop skipped a SHOULD is too strict,
+			** so an absent recipe is read as "no change asserted": we leave
+			** the message as it stands and require the instance below to hash
+			** against it.  A transparent hop matches and passes; a mismatch
+			** means an undocumented change and fails.  The cost is that we
+			** cannot walk back past such a hop, so a change hidden this way
+			** surfaces as a targeted FAIL rather than a blanket PERMERROR.
+			** (An *explicit* null recipe, below, is the separate
+			** irreversible-body signal and is handled there.) */
 			if (modmi->mi_r == NULL)
 			{
-				snprintf(msg, sizeof msg,
-				    "Message-Instance m=%llu carries no recipe",
-				    (unsigned long long) modmi->mi_m);
-				rc = dkim2_result(out, DKIM2_V_PERMERROR,
-				    modmi->mi_m, msg);
-				goto cleanup;
+				switch (mi_hash_check(cur_h, cur_nh, cur_b, cur_bl,
+				    prevmi))
+				{
+				  case HC_MATCH:
+					continue;	/* nothing changed; keep walking */
+				  case HC_MISMATCH_HEADER:
+				  case HC_MISMATCH_BODY:
+					snprintf(msg, sizeof msg,
+					    "Message-Instance m=%llu changed the "
+					    "message but carries no recipe",
+					    (unsigned long long) modmi->mi_m);
+					rc = dkim2_result(out, DKIM2_V_FAIL,
+					    modmi->mi_m, msg);
+					goto cleanup;
+				  case HC_NOHASH:
+					snprintf(msg, sizeof msg,
+					    "Message-Instance m=%llu has no sha256 hash",
+					    (unsigned long long) prevmi->mi_m);
+					rc = dkim2_result(out, DKIM2_V_PERMERROR,
+					    prevmi->mi_m, msg);
+					goto cleanup;
+				  case HC_ERROR:
+					goto cleanup;
+				}
 			}
 			rec = dkim2_recipe_parse(modmi->mi_r, strlen(modmi->mi_r));
 			if (rec == NULL)

@@ -745,6 +745,66 @@ test_extended(dkim2_alg_t alg, int bits)
 		free(sigN);
 	}
 
+	/* An opaque re-sign (sp_add_instance) adds m=2 with the current hashes but
+	** *no* recipe -- what the Go/Python tools emit for a transparent hop, and
+	** what spec-03 §9.1.6 permits (SHOULD, not MUST).  A verifier must not
+	** PERMERROR on the absent recipe: it reads it as "no change asserted" and
+	** checks the instance below against the message as it stands. */
+	{
+		char *miT = NULL, *sigT = NULL;	/* transparent opaque hop */
+		char *miC = NULL, *sigC = NULL;	/* changed-body opaque hop */
+		const char *cur[] = { from, to, subj0, date, mi1, sig1 };
+		const char *full[8];
+		dkim2_sign_params_t p;
+
+		zone_add("s2._domainkey.relay.example", k2, alg);
+
+		memset(&p, 0, sizeof p);
+		p.sp_domain = "relay.example";
+		p.sp_selector = "s2";
+		p.sp_key = k2;
+		p.sp_alg = alg;
+		p.sp_mf = "<relay@relay.example>";
+		p.sp_rt = rt2;
+		p.sp_rt_count = 1;
+		p.sp_add_instance = 1;		/* opaque: no diff, no recipe */
+
+		/* (a) re-sign the *unmodified* message: a genuinely transparent hop */
+		assert(dkim2_sign(&p, cur, 6, body0, strlen(body0),
+		                  &miT, &sigT) == 0);
+		assert(miT != NULL && sigT != NULL);
+		assert(strstr(miT, "m=2") != NULL && strstr(miT, "r=") == NULL);
+
+		full[0] = from; full[1] = to; full[2] = subj0; full[3] = date;
+		full[4] = mi1; full[5] = sig1; full[6] = miT; full[7] = sigT;
+
+		/* the chain verifies through the recipe-less m=2 (was a PERMERROR) */
+		memset(&r, 0, sizeof r);
+		assert(dkim2_verify(full, 8, body0, strlen(body0), &vo, &r) == 0);
+		assert(r.vr_state == DKIM2_V_PASS && r.vr_i == 2);
+		dkim2_verify_result_clear(&r);
+
+		/* (b) an opaque hop that actually changed the body: m=2 records the
+		** new hashes (so the top instance matches the delivered message), but
+		** with no recipe the instance below can no longer be reconciled.  This
+		** is an undocumented modification -- a targeted FAIL, reached at the
+		** recipe-less identity step, not the top-instance check. */
+		assert(dkim2_sign(&p, cur, 6, body1, strlen(body1),
+		                  &miC, &sigC) == 0);
+		assert(miC != NULL && sigC != NULL);
+
+		full[6] = miC; full[7] = sigC;
+		memset(&r, 0, sizeof r);
+		assert(dkim2_verify(full, 8, body1, strlen(body1), &vo, &r) == 0);
+		assert(r.vr_state == DKIM2_V_FAIL && r.vr_i == 2);
+		dkim2_verify_result_clear(&r);
+
+		free(miT);
+		free(sigT);
+		free(miC);
+		free(sigC);
+	}
+
 	free(mi1);
 	free(sig1);
 	free(mi2);
