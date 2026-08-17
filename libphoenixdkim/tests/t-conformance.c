@@ -2507,7 +2507,7 @@ test_rfc8463_ed25519_wrong_keytype(void)
 	status = dkim_eom(vrfy_dkim, NULL);
 	CHECK(status != DKIM_STAT_OK, "k=rsa must not verify an ed25519 signature");
 
-	/* Avoid freeing this handle until keytype/free bug is fixed. */
+	dkim_free(vrfy_dkim);
 	dkim_close(lib);
 	return 1;
 }

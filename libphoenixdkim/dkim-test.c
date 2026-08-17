@@ -336,7 +336,7 @@ dkim_test_dns_get(DKIM *dkim, u_char *buf, size_t buflen)
 		return (size_t)-1;
 	}
 
-	DKIM_FREE(dkim, td);
+	dkim_test_dns_free(dkim, td);
 
 	memcpy(buf, answer, buflen);
 
