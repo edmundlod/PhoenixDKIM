@@ -5544,6 +5544,16 @@ dkim_sig_process(DKIM *dkim, DKIM_SIGINFO *sig)
 			}
 			memset(ed, '\0', sizeof(struct dkim_ed25519));
 
+			/*
+			**  Record the type of the struct now that it exists;
+			**  dkim_free() dispatches on sig_keytype to decide how
+			**  to reclaim sig_signature, and every path below can
+			**  bail out early.  DKIM_KEYTYPE_RSA is zero, so a
+			**  sig_keytype left unset would make dkim_free() read
+			**  this allocation as a (larger) struct dkim_rsa.
+			*/
+			sig->sig_keytype = DKIM_KEYTYPE_ED25519;
+
 			ed->ed_pkey = EVP_PKEY_new_raw_public_key(
 			                  EVP_PKEY_ED25519, NULL,
 			                  sig->sig_key, sig->sig_keylen);
@@ -5567,7 +5577,6 @@ dkim_sig_process(DKIM *dkim, DKIM_SIGINFO *sig)
 			ed->ed_keylen = sig->sig_keylen;
 
 			sig->sig_keybits = 8 * sig->sig_keylen;
-			sig->sig_keytype = DKIM_KEYTYPE_ED25519;
 
 			mdctx = EVP_MD_CTX_new();
 			if (mdctx == NULL)
@@ -5647,6 +5656,9 @@ dkim_sig_process(DKIM *dkim, DKIM_SIGINFO *sig)
 			}
 			memset(rsa, '\0', sizeof(struct dkim_rsa));
 
+			/* see the comment in the Ed25519 branch above */
+			sig->sig_keytype = DKIM_KEYTYPE_RSA;
+
 			rsa->rsa_pkey = d2i_PUBKEY_bio(key, NULL);
 			if (rsa->rsa_pkey == NULL)
 			{
@@ -5669,7 +5681,6 @@ dkim_sig_process(DKIM *dkim, DKIM_SIGINFO *sig)
 			rsa->rsa_rsainlen = sig->sig_siglen;
 
 			sig->sig_keybits = 8 * rsa->rsa_keysize;
-			sig->sig_keytype = DKIM_KEYTYPE_RSA;
 
 			{
 				const EVP_MD *md;
